@@ -285,15 +285,22 @@ class Binder(PreTrainedModel):
             end_negative_mask = ner["end_negative_mask"].view(batch_size * num_types, seq_length)
             span_negative_mask = ner["span_negative_mask"].view(batch_size * num_types, seq_length, seq_length)
 
-            start_threshold_loss = contrastive_loss(flat_start_scores, 0, start_negative_mask)
-            end_threshold_loss = contrastive_loss(flat_end_scores, 0, end_negative_mask)
-            span_threshold_loss = contrastive_loss(flat_span_scores, (0, 0), span_negative_mask)
+            # Rows of partially annotated examples (run_ner.py partial_loss) have no negative besides [CLS], so
+            # their threshold loss is 0: average over the rows that have negatives, not over the whole batch.
+            # With full annotation every row has negatives and this is the plain mean.
+            rows = start_negative_mask.sum(-1) > 1
+            if rows.any():
+                start_threshold_loss = contrastive_loss(flat_start_scores[rows], 0, start_negative_mask[rows])
+                end_threshold_loss = contrastive_loss(flat_end_scores[rows], 0, end_negative_mask[rows])
+                span_threshold_loss = contrastive_loss(flat_span_scores[rows], (0, 0), span_negative_mask[rows])
 
-            threshold_loss = (
-                self.start_loss_weight * start_threshold_loss +
-                self.end_loss_weight * end_threshold_loss +
-                self.span_loss_weight * span_threshold_loss
-            )
+                threshold_loss = (
+                    self.start_loss_weight * start_threshold_loss +
+                    self.end_loss_weight * end_threshold_loss +
+                    self.span_loss_weight * span_threshold_loss
+                )
+            else:
+                threshold_loss = flat_start_scores.sum() * 0.0
 
             ner_indices = ner["example_indices"]
             ner_starts, ner_ends = ner["example_starts"], ner["example_ends"]

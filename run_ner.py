@@ -2,6 +2,7 @@
 Fine-tune Binder for named entity recognition.
 """
 
+import json
 import logging
 import os
 import sys
@@ -288,6 +289,13 @@ class DataTrainingArguments:
             "help": "The maximum length of an entity span."
         },
     )
+    partial_loss: bool = field(
+        default=False,
+        metadata={
+            "help": "Partial supervision: in training records with \"partial\": true only the annotated entities count. "
+                    "No other span of such a record is a negative, so unannotated entities are not learned as non-entities."
+        },
+    )
     entity_type_file: str = field(
         default=None,
         metadata={"help": "The entity type file contains all entity type names, descriptions, etc."},
@@ -448,7 +456,21 @@ def main():
         threshold_loss_weight=model_args.threshold_loss_weight,
         ner_loss_weight=model_args.ner_loss_weight,
     )
-    model = Binder(config)
+    if model_args.binder_model_name_or_path:
+        # Further training of a trained Binder. Checkpoints are loaded with the config built from this run's
+        # arguments (as in src/inference.py), so those must match training: a different linear_size fails to
+        # load, a different max_seq_length (→ max_span_width) or use_span_width_embedding changes the model.
+        ckpt_config = os.path.join(model_args.binder_model_name_or_path, "config.json")
+        if os.path.isfile(ckpt_config):
+            with open(ckpt_config, encoding="utf-8") as f:
+                saved = json.load(f)
+            for key in ("linear_size", "max_span_width", "use_span_width_embedding"):
+                if key in saved and saved[key] != getattr(config, key):
+                    raise ValueError(f"{key}: checkpoint has {saved[key]!r}, this config gives {getattr(config, key)!r}")
+        logger.info(f"Loading Binder from {model_args.binder_model_name_or_path}")
+        model = Binder.from_pretrained(model_args.binder_model_name_or_path, config=config)
+    else:
+        model = Binder(config)
 
     # Tokenizer check: this script requires a fast tokenizer.
     if not isinstance(tokenizer, PreTrainedTokenizerFast):
@@ -588,6 +610,15 @@ def main():
             start_negative_mask = [token_start_mask[:] for _ in entity_type_id_to_str]
             end_negative_mask = [token_end_mask[:] for _ in entity_type_id_to_str]
             span_negative_mask = [[x[:] for x in default_span_mask] for _ in entity_type_id_to_str]
+
+            # Partial supervision: in a partially annotated record the unannotated spans are unknown, not
+            # non-entities, so none of them is a negative. The collator still sets index 0 ([CLS], the threshold),
+            # so the threshold loss is zero here and each annotated entity is only pushed above the threshold.
+            if data_args.partial_loss and "partial" in examples and examples["partial"][sample_index]:
+                start_negative_mask = [[0] * len(token_start_mask) for _ in entity_type_id_to_str]
+                end_negative_mask = [[0] * len(token_end_mask) for _ in entity_type_id_to_str]
+                span_negative_mask = [[[0] * len(token_end_mask) for _ in token_start_mask]
+                                      for _ in entity_type_id_to_str]
 
             # We convert NER into a list of (type_id, start_index, end_index) tuples.
             tokenized_ner_annotations = []
