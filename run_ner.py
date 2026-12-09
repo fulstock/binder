@@ -422,7 +422,15 @@ def main():
     if data_args.test_file is not None:
         data_files["test"] = data_args.test_file
         extension = data_args.test_file.split(".")[-1]
-    raw_datasets = load_dataset(extension, data_files=data_files, cache_dir=model_args.cache_dir)
+    raw_datasets = datasets.DatasetDict({
+        split: load_dataset(
+            "json" if path.endswith((".json", ".jsonl")) else path.split(".")[-1],
+            data_files={split: path},
+            split=split,
+            cache_dir=model_args.cache_dir,
+        )
+        for split, path in data_files.items()
+    })
     # See more about loading any type of standard or custom dataset (from files, python dict, pandas DataFrame, etc) at
     # https://huggingface.co/docs/datasets/loading_datasets.html.
 
@@ -525,13 +533,8 @@ def main():
         )
 
     # Preprocessing the datasets.
-    # Preprocessing is slightly different for training and evaluation.
-    if training_args.do_train and "train" in raw_datasets:
-        column_names = raw_datasets["train"].column_names
-    elif training_args.do_eval:
-        column_names = raw_datasets["validation"].column_names
-    else:
-        column_names = raw_datasets["test"].column_names
+    # Each split may have different extra columns (e.g. "partial" only in train),
+    # so pass each split's own column_names to remove_columns below.
 
     # Training preprocessing
     def prepare_train_features(examples):
@@ -702,7 +705,7 @@ def main():
                     batched=True,
                     batch_size=32,
                     num_proc=data_args.preprocessing_num_workers,
-                    remove_columns=column_names,
+                    remove_columns=train_dataset.column_names,
                     load_from_cache_file=not data_args.overwrite_cache,
                     desc="Running tokenizer on train dataset",
                 )
@@ -790,7 +793,7 @@ def main():
                 batched=True,
                 batch_size=32,
                 num_proc=data_args.preprocessing_num_workers,
-                remove_columns=column_names,
+                remove_columns=eval_examples.column_names,
                 load_from_cache_file=not data_args.overwrite_cache,
                 desc="Running tokenizer on validation dataset",
             )
@@ -811,7 +814,7 @@ def main():
                 batched=True,
                 batch_size=32,
                 num_proc=data_args.preprocessing_num_workers,
-                remove_columns=column_names,
+                remove_columns=predict_examples.column_names,
                 load_from_cache_file=not data_args.overwrite_cache,
                 desc="Running tokenizer on prediction dataset",
             )
