@@ -333,6 +333,20 @@ class Binder(PreTrainedModel):
                 start_scores_pos = torch.stack(start_scores_pos)
                 end_scores_pos = torch.stack(end_scores_pos)
                 span_scores_pos = torch.stack(span_scores_pos)
+
+                # On partially annotated records (no negative besides [CLS], so threshold_loss is skipped),
+                # detach [CLS] (index 0 / (0, 0)) in ner_loss so pushing the entity score up never pulls the
+                # [CLS] threshold down.
+                partial_ann = ~rows.view(batch_size, num_types)[feature_ids, span_type_ids]
+                if partial_ann.any():
+                    cls_mask_1d = torch.zeros_like(start_scores_pos, dtype=torch.bool)
+                    cls_mask_1d[partial_ann, 0] = True
+                    start_scores_pos = torch.where(cls_mask_1d, start_scores_pos.detach(), start_scores_pos)
+                    end_scores_pos = torch.where(cls_mask_1d, end_scores_pos.detach(), end_scores_pos)
+
+                    cls_mask_2d = torch.zeros_like(span_scores_pos, dtype=torch.bool)
+                    cls_mask_2d[partial_ann, 0, 0] = True
+                    span_scores_pos = torch.where(cls_mask_2d, span_scores_pos.detach(), span_scores_pos)
                 
                 # Convert positions to tensors if they're lists
                 ner_starts_tensor = torch.tensor(ner_starts, device=start_scores_pos.device)
